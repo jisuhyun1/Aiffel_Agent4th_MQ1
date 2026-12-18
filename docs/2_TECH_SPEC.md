@@ -1,0 +1,308 @@
+# 2. 기술명세서 (TECH SPEC)
+
+> 상태: **v0.4 (횟수 제한 동시 요청 방어 반영)** · 작성일 2026-12-18
+> 요구사항은 `1_PRD.md` 기준.
+
+---
+
+## 1. 전체 구조
+
+```
+[브라우저 (모바일)]
+   │  ① 가입/로그인 ──────────────────────────► [Supabase Auth]
+   │     (공개 키만 사용, 로그인 토큰(JWT) 받음)
+   │
+   │  ② API 호출 (Authorization: Bearer <JWT>)
+   ▼
+[front: React 정적 사이트] ──► [back: API 서버] ──► [Gemini API]  (AI 분석)
+                                     │
+                                     ├──► [Supabase DB (Postgres)]  (사용자 토큰으로 접근 → RLS 적용)
+                                     └──► [Supabase Storage]       (사진, 비공개 버킷)
+```
+
+**원칙**
+- 로그인은 직접 만들지 않고 **Supabase Auth**에 맡긴다.
+- 프론트는 **인증만** Supabase와 직접 통신한다. 데이터·사진·AI는 **모두 백엔드를 거친다.**
+- 백엔드는 DB·Storage에 접근할 때 **사용자 본인의 토큰**을 사용한다 → RLS가 항상 적용되어 다른 사람 데이터에 접근 불가.
+- 백엔드에서도 **service_role(비밀) 키를 사용하지 않는다.** (새어 나가도 우회될 권한 자체가 없도록)
+
+## 2. 실행 환경 단계
+
+| 단계 | front | back | DB·인증·사진 |
+|---|---|---|---|
+| ① 로컬 개발 | 내 PC (`localhost:5173`) | 내 PC (`localhost:8000`) | Supabase 클라우드 (무료 플랜) |
+| ② 배포 | Render **Static Site** | Render **Web Service** | Supabase 클라우드 |
+
+**DB를 처음부터 클라우드에 두는 이유**
+- 로컬 Supabase는 Docker가 필요한데 이 PC에는 Docker·WSL이 없음 (설치에 재부팅 포함 30분~1시간).
+- 그래서 **DB·인증·사진 저장은 처음부터 Supabase 클라우드(무료 플랜)**, front·back만 로컬 → 배포 때는 front·back만 Render로 옮김.
+- 무료 플랜 한도(DB 500MB, Storage 1GB, 월 활성 사용자 5만 명)는 MVP에 충분. 단, 7일간 사용이 없으면 프로젝트가 일시정지됨.
+- 이식을 고려한 설계: 접속 정보는 전부 **환경변수**로만 주입 → 로컬/배포 전환 시 코드 수정 없이 환경변수만 바꿈.
+
+## 3. 기술 스택
+
+| 영역 | 선택 | 이유 |
+|---|---|---|
+| front | **React + Vite + TypeScript** | 빌드 결과가 정적 파일 → Render Static Site에 그대로 배포 |
+| front 라우팅 | React Router | 로그인/분석/결과/저장목록/옷장 화면 |
+| front 인증 | `@supabase/supabase-js` | 가입·로그인·토큰 갱신 |
+| back | **Node.js + Express + TypeScript** | front와 언어 통일 |
+| AI | Google Gemini API (`@google/genai`), 비전 지원 모델 | 무료 사용량, 이미지 입력, JSON 응답 형식 지정 가능 |
+| AI 모델명 | 환경변수 `GEMINI_MODEL`로 지정 | 구현 시점의 최신 Flash 계열 모델 확인 후 결정 |
+| DB | Supabase Postgres | RLS(행 수준 보안) |
+| 사진 저장 | Supabase Storage (비공개 버킷) | 서명 URL로만 조회 |
+| 배포 | Render (MCP 우선, 불가피할 때 CLI) | |
+| DB 작업 | Supabase (MCP 우선, 불가피할 때 CLI) | 마이그레이션 적용, 보안 점검(advisor) |
+
+## 4. 폴더 구조
+
+```
+project1/
+├─ CLAUDE.md
+├─ docs/                  # 계획 문서
+├─ front/                 # 프론트엔드 (React + Vite)
+│  ├─ src/
+│  │  ├─ pages/           # Login, Signup, Analyze, Result, SavedList, SavedDetail, Closet
+│  │  ├─ components/
+│  │  ├─ lib/             # supabase 클라이언트, api 호출 함수
+│  │  └─ main.tsx
+│  ├─ .env.example
+│  └─ package.json
+├─ back/                  # 백엔드 API 서버
+│  ├─ src/
+│  │  ├─ routes/          # analyze, saved, closet, health
+│  │  ├─ middleware/      # 인증 확인, 업로드 검증, 에러 처리
+│  │  ├─ ai/              # AI 공급자 인터페이스 + gemini / mock 구현
+│  │  └─ server.ts
+│  ├─ .env.example
+│  └─ package.json
+└─ DB/                    # DB 정의 (Supabase에 적용할 SQL)
+   ├─ migrations/         # 001_tables.sql, 002_rls.sql, 003_storage.sql ...
+   └─ README.md           # 적용 방법 (MCP apply_migration)
+```
+
+## 5. 인증 흐름
+1. 프론트에서 `supabase.auth.signUp / signInWithPassword` 호출 (공개 키 사용).
+2. 로그인 성공 시 받은 **access token(JWT)** 을 API 호출마다 `Authorization: Bearer` 헤더로 전송.
+3. 백엔드 인증 미들웨어가 `supabase.auth.getUser(token)`으로 토큰 검증 → 실패 시 `401`.
+4. 검증된 토큰으로 사용자 전용 Supabase 클라이언트를 만들어 DB·Storage 접근 (RLS 적용).
+5. 프론트는 로그인 상태가 아니면 보호된 화면 접근 시 로그인 화면으로 이동.
+
+**Supabase Auth 설정 (MVP)**
+- 이메일 확인: **끔** (운영 전에는 켜야 함 → 8절 체크리스트)
+- 비밀번호 정책: 최소 8자 + 영문 소문자·대문자·숫자 포함 (프론트에서도 같은 규칙으로 미리 검사)
+- Site URL / Redirect 허용 목록: 로컬 주소 → 배포 후 Render 주소로 변경
+
+## 6. 데이터 설계
+
+### 6.1 테이블
+**`saved_results`** — 저장한 분석 결과
+| 컬럼 | 타입 | 설명 |
+|---|---|---|
+| id | uuid PK | `gen_random_uuid()` |
+| user_id | uuid | `auth.users(id)` 참조, 기본값 `auth.uid()`, ON DELETE CASCADE |
+| score | int | 총점 0~100 (CHECK) — 목록 정렬·표시용 |
+| result | jsonb | AI 결과 전체 (세부 점수, 평가, 추천, 최적 조합) |
+| target_image_path | text | 사고 싶은 옷 사진 경로 (Storage) |
+| owned_image_paths | text[] | 가진 옷 사진 경로 1~3개 |
+| created_at | timestamptz | 기본값 `now()` |
+
+**`closet_items`** — 내 옷장 (2순위)
+| 컬럼 | 타입 | 설명 |
+|---|---|---|
+| id | uuid PK | |
+| user_id | uuid | `auth.users(id)` 참조, 기본값 `auth.uid()` |
+| image_path | text | Storage 경로 |
+| created_at | timestamptz | |
+
+**`ai_usage`** — AI 호출 기록 (하루 사용 횟수 제한용)
+| 컬럼 | 타입 | 설명 |
+|---|---|---|
+| id | bigint PK | identity |
+| user_id | uuid | 기본값 `auth.uid()` |
+| created_at | timestamptz | |
+
+### 6.2 행 수준 보안 (RLS) — 모든 테이블에 켬
+| 테이블 | select | insert | update | delete |
+|---|---|---|---|---|
+| saved_results | 본인만 | 본인만 | 없음 | 본인만 |
+| closet_items | 본인만 | 본인만 | 없음 | 본인만 |
+| ai_usage | 본인만 | 본인만 | 없음 | **없음** (기록을 지워 횟수 제한을 피하지 못하게) |
+
+- "본인만" = `(select auth.uid()) = user_id`
+- 정책은 `authenticated` 역할에만 부여, `anon`에는 부여하지 않음.
+
+### 6.3 Storage
+- 버킷: `outfit-images` (**비공개**), 파일당 최대 5MB, 허용 형식 `image/jpeg, image/png, image/webp`
+- 경로 규칙: `{user_id}/saved/{saved_id}/{파일}`, `{user_id}/closet/{item_id}.jpg`
+- 정책: 첫 번째 폴더명이 `auth.uid()`와 같을 때만 읽기·쓰기·삭제 가능
+- 조회: 백엔드가 **서명 URL(유효기간 1시간)** 을 만들어 프론트에 전달
+- 저장 결과·옷장 항목 삭제 시 Storage 사진도 함께 삭제
+
+### 6.4 하루 분석 횟수 차감 함수
+동시에 여러 요청을 보내 하루 10회 제한을 넘지 못하도록, **확인과 기록을 DB 함수 하나에서** 처리한다.
+- 함수: `consume_analysis_quota(p_limit int) returns int` (남은 횟수, 한도 초과면 `-1`)
+- 동작: 사용자별 잠금(`pg_advisory_xact_lock`) → 최근 24시간 `ai_usage` 건수 확인 → 한도 미만이면 1건 기록 후 남은 횟수 반환
+- **`SECURITY INVOKER`** (호출한 사용자 권한으로 실행 → RLS 그대로 적용), `search_path` 고정, 실행 권한은 `authenticated`에만
+- 사용자가 이 함수를 직접 호출해도 자기 횟수만 줄어들 뿐 AI는 호출되지 않으므로 무해
+- 백엔드는 AI 호출 **전에** 이 함수를 호출하고, `-1`이면 `429`
+
+## 7. API 명세 (back)
+모든 `/api/*` (health 제외)는 `Authorization: Bearer <JWT>` 필수.
+
+| 메서드 | 경로 | 설명 | 요청 | 응답 |
+|---|---|---|---|---|
+| GET | `/api/health` | 서버 상태 확인 (인증 불필요) | – | `{ ok: true }` |
+| GET | `/api/me` | 내 정보 + 오늘 남은 분석 횟수 (로그인 연동 확인 · 분석 화면 표시용) | – | `{ userId, email, remainingAnalyses }` |
+| POST | `/api/analyze` | 코디 분석 | multipart: `target`(이미지 1), `owned`(이미지 0~3), `closetItemIds`(0~3, 2순위) — 가진 옷 합계 1~3 | AI 결과 JSON (7.1 참고) + 남은 횟수 |
+| POST | `/api/saved` | 결과 저장 | multipart: `target`, `owned[]`, `result`(JSON 문자열) | 저장된 항목 |
+| GET | `/api/saved` | 저장 목록 | – | 항목 배열 (썸네일 서명 URL 포함) |
+| GET | `/api/saved/:id` | 저장 상세 | – | 항목 |
+| DELETE | `/api/saved/:id` | 저장 삭제 | – | `204` |
+| GET | `/api/closet` | 옷장 목록 (2순위) | – | 항목 배열 |
+| POST | `/api/closet` | 옷 등록 (2순위) | multipart: `image` | 항목 |
+| DELETE | `/api/closet/:id` | 옷 삭제 (2순위) | – | `204` |
+
+**저장 방식 메모:** 분석 단계에서는 사진을 서버에 남기지 않는다. 사용자가 [저장]을 누를 때 프론트가 사진과 결과를 다시 보내 저장한다.
+(결과 JSON은 백엔드에서 형식·범위를 다시 검사한다. 조작해도 본인 데이터에만 영향.)
+
+### 7.1 AI 응답 형식 (Gemini에 JSON 스키마로 강제)
+AI는 **① 사진 검사 → ② 조합 평가** 순서로 한 번의 호출에서 처리한다.
+사진 순서: `0` = 사고 싶은 옷, `1~3` = 가진 옷.
+
+**① 사진 검사 (`image_checks`)** — 사진마다 하나씩
+| status | 뜻 | 사용자에게 보일 이유 |
+|---|---|---|
+| `ok` | 옷 한 벌이 또렷하게 보임 | – |
+| `not_clothing` | 옷이 없거나 신발·가방·악세사리만 있음 | 옷이 보이지 않아요 |
+| `top_and_bottom` | 상의와 하의가 둘 다 보임 (전신 착장 등) | 상의와 하의가 함께 보여요. 한 벌만 보이게 찍어 주세요 |
+| `multiple_items` | 여러 벌이 섞여 대상을 알 수 없음 | 옷이 여러 벌 보여요. 한 벌만 올려 주세요 |
+| `unclear` | 흐림·어두움·잘림 등으로 판단 불가 | 사진이 흐리거나 잘려서 알아볼 수 없어요 |
+
+- 판정 원칙(프롬프트에 명시): **확신하지 못하면 `ok`가 아닌 상태로 판정.** 억지로 평가하지 않는다.
+- 입고 있는 사진은 평가할 옷 한 벌만 보이면 `ok` (예: 상반신만 보이는 상의 착용 사진).
+- 원피스는 한 벌로 보고 `ok`.
+- **하나라도 `ok`가 아니면** `recognized=false`, 평가 필드는 모두 `null` → 화면에 "인식할 수 없습니다" + 문제 사진과 이유 표시.
+- 백엔드도 한 번 더 확인: `image_checks`에 `ok`가 아닌 항목이 있으면 AI가 점수를 보냈더라도 버린다.
+
+**② 조합 평가** — 모든 사진이 `ok`일 때만
+```json
+{
+  "recognized": true,
+  "image_checks": [
+    { "index": 0, "status": "ok", "item": "크롭 니트 가디건" },
+    { "index": 1, "status": "ok", "item": "연청 와이드 데님" }
+  ],
+  "score": 78,
+  "sub_scores": {
+    "color": 80,
+    "style": 75,
+    "balance": 78
+  },
+  "summary": "한 줄 총평",
+  "good_points": ["잘 어울리는 점 1", "..."],
+  "weak_points": ["아쉬운 점 1", "..."],
+  "best_combination": {
+    "owned_indexes": [1, 3],
+    "reason": "이 조합이 가장 좋은 이유"
+  },
+  "recommendations": [
+    { "suggestion": "청바지 대신 베이지 와이드 슬랙스", "reason": "톤이 정돈되어 더 깔끔해 보임" }
+  ]
+}
+```
+인식 실패 예시:
+```json
+{
+  "recognized": false,
+  "image_checks": [
+    { "index": 0, "status": "ok", "item": "크롭 니트 가디건" },
+    { "index": 1, "status": "top_and_bottom", "item": null }
+  ],
+  "score": null, "sub_scores": null, "summary": null, "good_points": null,
+  "weak_points": null, "best_combination": null, "recommendations": null
+}
+```
+- `score`는 총점, `sub_scores`는 세부 점수 3개(각 0~100): `color` 색 조화, `style` 스타일 통일감, `balance` 실루엣·비율 밸런스.
+- 가진 옷이 1장이면 `best_combination`은 그 1장.
+- 응답이 스키마에 맞지 않으면 1회 재시도 후 오류 반환.
+
+### 7.2 AI 공급자 구조
+- `AI_PROVIDER=mock | gemini` 환경변수로 선택.
+- `mock`: 고정된 예시 결과를 1초 지연 후 반환 → **API 키 없이 전체 흐름 개발 가능.**
+  - 인식 실패 화면도 시험할 수 있도록, mock은 파일명에 `fail`이 들어간 사진이 있으면 `top_and_bottom` 실패 결과를 반환.
+- 공통 인터페이스(`analyzeOutfit(images) → Result`)로 만들어 추후 Claude 등으로 교체 쉽게.
+
+## 8. 보안 설계
+
+### 8.1 MVP 구현 항목
+| 항목 | 구현 |
+|---|---|
+| 비밀 키 보관 | `GEMINI_API_KEY` 등은 back의 `.env`(로컬) / Render 환경변수(배포)에만. `.env`는 git 제외, `.env.example`만 커밋 |
+| 공개 배포물 | front에는 Supabase URL + **공개(anon/publishable) 키**만 |
+| service_role 키 | **사용하지 않음** |
+| 인증 확인 | 모든 API에서 JWT 검증 |
+| 접근 제어 | 전 테이블 RLS + Storage 정책 (6.2, 6.3) |
+| 업로드 검증 | 파일 수(최대 4장), 용량(장당 5MB), 형식(jpeg/png/webp) — 확장자가 아닌 **파일 내용(매직 바이트)** 으로 확인 |
+| 이미지 축소 | 프론트에서 긴 변 1024px JPEG로 줄여 전송 (속도·비용 절감) |
+| AI 사용 제한 | 사용자당 하루 **10회** (6.4 함수로 최근 24시간 건수 확인 + 기록을 한 번에, 초과 시 `429`). 동시 요청으로 우회 불가. 인식 실패도 AI를 호출했으므로 포함 |
+| CORS | 허용 출처 = `FRONTEND_ORIGIN` 환경변수 (로컬 주소 / Render 주소)만 |
+| 보안 헤더 | `helmet` 적용 |
+| 입력 검증 | 요청 본문·AI 응답 모두 스키마 검사 (`zod`) |
+| 오류 메시지 | 사용자에게는 일반 메시지만, 상세 오류·스택은 서버 로그에만 |
+| 비밀번호 정책 | Supabase Auth 길이·복잡도 규칙 + 프론트 사전 검사 |
+| HTTPS | Render 기본 제공 주소(`*.onrender.com`) 사용 |
+
+### 8.2 운영 전 점검 체크리스트
+| 항목 | MVP | 비고 |
+|---|---|---|
+| 비밀 키·토큰 재발급과 서버 전용 보관 | ✅ 구현 | 공개 배포물엔 공개 키만. 유출 의심 시 즉시 재발급 |
+| 이메일 확인 + 커스텀 SMTP | ⏸ 생략 | MVP는 이메일 확인 끔. 운영 전 켜고 Resend 등 SMTP 연결 |
+| 비밀번호 정책 + 유출 검사 | 🔶 일부 | 길이·복잡도만. 유출 비밀번호 차단(HaveIBeenPwned)은 생략 |
+| 남용 방어 (CAPTCHA, 가입 rate limit) | ⏸ 생략 | AI 호출 횟수 제한만 구현 (비용 보호) |
+| 접근 제어 재점검 | ✅ 구현 | 전 테이블 RLS, Supabase advisor(MCP `get_advisors`) 실행해 경고 0건 확인 |
+| 도메인·주소 설정 | 🔶 일부 | 자체 도메인 생략, Render HTTPS 주소 사용. Site URL·Redirect 허용 목록을 배포 주소로 맞춤 |
+| 운영 기본기 (백업·로그·개인정보) | 🔶 일부 | Render·Supabase 기본 로그만. 백업·개인정보 보관/파기 정책은 문서로만 정리 |
+| 무료 티어 한계 | ⏸ 인지 | Render Free 콜드 스타트(첫 요청 수십 초), Supabase Free 7일 미사용 시 일시정지 |
+
+## 9. 환경변수
+
+**back/.env**
+| 이름 | 예시 | 설명 |
+|---|---|---|
+| PORT | 8000 | |
+| FRONTEND_ORIGIN | http://localhost:5173 | CORS 허용 출처 |
+| SUPABASE_URL | https://xxxx.supabase.co | |
+| SUPABASE_ANON_KEY | (공개 키) | 사용자 토큰과 함께 사용 |
+| AI_PROVIDER | mock | `mock` 또는 `gemini` |
+| GEMINI_API_KEY | (비밀) | **서버에만** |
+| GEMINI_MODEL | (구현 시 결정) | |
+| DAILY_ANALYSIS_LIMIT | 10 | |
+
+**front/.env**
+| 이름 | 설명 |
+|---|---|
+| VITE_SUPABASE_URL | Supabase 주소 |
+| VITE_SUPABASE_ANON_KEY | 공개 키 |
+| VITE_API_BASE_URL | 백엔드 주소 (`http://localhost:8000` → Render 주소) |
+
+## 10. 배포 계획
+1. **Supabase** (MCP): 프로젝트 생성 → `DB/migrations` 적용(`apply_migration`) → Auth 설정 → `get_advisors`로 보안 점검.
+2. **Render** (MCP): back을 Web Service로, front를 Static Site로 생성 → 환경변수 등록.
+3. 배포 주소 확정 후: back의 `FRONTEND_ORIGIN`, front의 `VITE_API_BASE_URL`, Supabase Site URL·Redirect 목록 갱신.
+4. 배포 주소에서 모바일 브라우저로 완성 기준(PRD 3절) 전체 확인.
+- Render는 GitHub 저장소(`Aiffel_Agent4th_MQ1`)와 연결해 배포 (모노레포: `rootDir`를 `front`, `back`으로 지정).
+- MCP로 안 되는 작업(예: Static Site 생성이 MCP에 없을 경우 등)만 CLI 또는 대시보드 안내.
+
+## 11. 확정된 결정 (2026-12-18)
+| # | 항목 | 결정 |
+|---|---|---|
+| 1 | DB 위치 | 처음부터 Supabase 클라우드 무료 플랜 (Docker 불필요) |
+| 2 | 백엔드 언어 | Node.js + Express + TypeScript |
+| 3 | 점수 형태 | 총점 + 세부 점수 3개 (색 조화 · 스타일 통일감 · 밸런스) |
+| 4 | 하루 AI 분석 횟수 | 사용자당 10회 (인식 실패도 포함) |
+| 5 | 비밀번호 규칙 | 8자 이상 + 영문 대문자 · 소문자 · 숫자 포함 |
+| 6 | service_role 키 | 사용하지 않음 (사용자 토큰 + RLS로만 접근) |
+| 7 | 사진 규칙 | 한 사진에 옷 한 벌, 상의·하의 동시 노출 불가, 불확실하면 인식 실패 (7.1) |
+| 8 | 횟수 제한 동시 요청 | DB 함수에서 잠금 + 확인 + 기록 (6.4) |
+| 9 | Google 전송 안내 | 업로드 화면에 한 줄 표시 |
