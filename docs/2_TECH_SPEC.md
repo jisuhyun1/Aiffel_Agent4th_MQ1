@@ -1,6 +1,6 @@
 # 2. 기술명세서 (TECH SPEC)
 
-> 상태: **v0.4 (횟수 제한 동시 요청 방어 반영)** · 작성일 2026-12-18
+> 상태: **v0.5 (WU-01 구현 반영: Supabase 프로젝트 · 공개 키 · 유출 비밀번호 경고)** · 작성일 2026-12-18
 > 요구사항은 `1_PRD.md` 기준.
 
 ---
@@ -92,6 +92,8 @@ project1/
 - 이메일 확인: **끔** (운영 전에는 켜야 함 → 8절 체크리스트)
 - 비밀번호 정책: 최소 8자 + 영문 소문자·대문자·숫자 포함 (프론트에서도 같은 규칙으로 미리 검사)
 - Site URL / Redirect 허용 목록: 로컬 주소 → 배포 후 Render 주소로 변경
+- 유출 비밀번호 차단(HaveIBeenPwned): **끔** — PRD 8절 범위 밖이고 Pro 플랜 기능. 그래서 `get_advisors`(security)에 `auth_leaked_password_protection` 경고 1건이 남는 것은 **허용된 예외**로 본다.
+- 실제 프로젝트: `outfit-mvp` (ref `ywbkawfbretjinaiswwy`, 서울). Auth 설정은 MCP로 바꿀 수 없어 대시보드에서 설정 (`DB/README.md` 4절)
 
 ## 6. 데이터 설계
 
@@ -273,7 +275,7 @@ AI는 **① 사진 검사 → ② 조합 평가** 순서로 한 번의 호출에
 | PORT | 8000 | |
 | FRONTEND_ORIGIN | http://localhost:5173 | CORS 허용 출처 |
 | SUPABASE_URL | https://xxxx.supabase.co | |
-| SUPABASE_ANON_KEY | (공개 키) | 사용자 토큰과 함께 사용 |
+| SUPABASE_ANON_KEY | (공개 키) | 사용자 토큰과 함께 사용. 새 publishable 키(`sb_publishable_...`) 사용 (legacy anon 키도 동작) |
 | AI_PROVIDER | mock | `mock` 또는 `gemini` |
 | GEMINI_API_KEY | (비밀) | **서버에만** |
 | GEMINI_MODEL | (구현 시 결정) | |
@@ -306,3 +308,5 @@ AI는 **① 사진 검사 → ② 조합 평가** 순서로 한 번의 호출에
 | 7 | 사진 규칙 | 한 사진에 옷 한 벌, 상의·하의 동시 노출 불가, 불확실하면 인식 실패 (7.1) |
 | 8 | 횟수 제한 동시 요청 | DB 함수에서 잠금 + 확인 + 기록 (6.4) |
 | 9 | Google 전송 안내 | 업로드 화면에 한 줄 표시 |
+| 10 | Supabase 공개 키 (2026-12-19) | 변수 이름은 `*_ANON_KEY` 그대로, 값은 publishable 키(`sb_publishable_...`) |
+| 11 | 유출 비밀번호 차단 경고 (2026-12-19) | 범위 밖 · 무료 플랜 불가 → advisors 경고 1건은 허용된 예외 |

@@ -1,0 +1,54 @@
+/* 모바일 우선 · 단순한 기본 스타일 */
+* { box-sizing: border-box; }
+:root {
+  font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+  color: #1f2328;
+  background: #f6f7f9;
+  line-height: 1.5;
+  --line: #d9dde3;
+  --accent: #2f5bd3;
+  --danger: #c62828;
+}
+body { margin: 0; }
+h1 { font-size: 1.35rem; margin: 0 0 1rem; }
+a { color: var(--accent); }
+
+.app { min-height: 100vh; }
+.topbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem;
+  padding: 0.75rem 1rem; background: #fff; border-bottom: 1px solid var(--line);
+}
+.brand { margin-right: auto; }
+.nav { display: flex; gap: 1rem; order: 3; width: 100%; }
+.nav a { text-decoration: none; color: inherit; padding: 0.25rem 0; }
+.nav a.active { color: var(--accent); font-weight: 600; border-bottom: 2px solid var(--accent); }
+.user { display: flex; align-items: center; gap: 0.5rem; }
+.page, .auth-page { max-width: 480px; margin: 0 auto; padding: 1.25rem 1rem 2rem; }
+.auth-page { padding-top: 3rem; }
+
+.card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 1.25rem; }
+.form { display: flex; flex-direction: column; gap: 0.9rem; }
+.form label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.95rem; }
+input {
+  font: inherit; font-size: 16px; /* iOS 확대 방지 */
+  padding: 0.65rem 0.75rem; border: 1px solid var(--line); border-radius: 8px; background: #fff;
+}
+input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+button { font: inherit; cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
+.primary {
+  padding: 0.75rem; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600;
+}
+.link { background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; }
+
+.rules { list-style: none; margin: -0.4rem 0 0; padding: 0; color: #6b7280; }
+.rules li.ok { color: #1b7f3b; }
+.error { margin: 0; color: var(--danger); font-size: 0.92rem; }
+.info { margin: 0; color: #1b7f3b; font-size: 0.92rem; }
+.muted { color: #6b7280; }
+.small { font-size: 0.85rem; }
+.center { text-align: center; }
+
+@media (min-width: 640px) {
+  .nav { order: 0; width: auto; }
+}
