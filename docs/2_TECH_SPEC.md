@@ -1,6 +1,6 @@
 # 2. 기술명세서 (TECH SPEC)
 
-> 상태: **v0.5 (WU-01 구현 반영: Supabase 프로젝트 · 공개 키 · 유출 비밀번호 경고)** · 작성일 2026-12-18
+> 상태: **v0.6 (WU-02 구현 반영: 분석 응답 형식 · 에러 형식 · /api/me 계산)** · 작성일 2026-12-18
 > 요구사항은 `1_PRD.md` 기준.
 
 ---
@@ -156,7 +156,7 @@ project1/
 |---|---|---|---|---|
 | GET | `/api/health` | 서버 상태 확인 (인증 불필요) | – | `{ ok: true }` |
 | GET | `/api/me` | 내 정보 + 오늘 남은 분석 횟수 (로그인 연동 확인 · 분석 화면 표시용) | – | `{ userId, email, remainingAnalyses }` |
-| POST | `/api/analyze` | 코디 분석 | multipart: `target`(이미지 1), `owned`(이미지 0~3), `closetItemIds`(0~3, 2순위) — 가진 옷 합계 1~3 | AI 결과 JSON (7.1 참고) + 남은 횟수 |
+| POST | `/api/analyze` | 코디 분석 | multipart: `target`(이미지 1), `owned`(이미지 0~3), `closetItemIds`(0~3, 2순위) — 가진 옷 합계 1~3 | `{ result: AI 결과(7.1), remainingAnalyses }` |
 | POST | `/api/saved` | 결과 저장 | multipart: `target`, `owned[]`, `result`(JSON 문자열) | 저장된 항목 |
 | GET | `/api/saved` | 저장 목록 | – | 항목 배열 (썸네일 서명 URL 포함) |
 | GET | `/api/saved/:id` | 저장 상세 | – | 항목 |
@@ -164,6 +164,9 @@ project1/
 | GET | `/api/closet` | 옷장 목록 (2순위) | – | 항목 배열 |
 | POST | `/api/closet` | 옷 등록 (2순위) | multipart: `image` | 항목 |
 | DELETE | `/api/closet/:id` | 옷 삭제 (2순위) | – | `204` |
+
+**공통 (WU-02 구현):** 오류 응답 본문은 항상 `{ error: "사용자용 한국어 메시지" }` (프론트 `api.ts`가 그대로 표시). 상태 코드: 400 입력 오류(장 수 · 5MB · 형식, 업로드 형식 오류), 401 인증, 404 없는 경로, 413 큰 본문, 429 횟수 초과, 502 AI 응답 오류, 500 그 외. health를 뺀 `/api/*`는 경로가 없어도 인증부터 확인(토큰 없으면 401).
+`/api/me`의 남은 횟수는 차감하지 않고 사용자 토큰으로 `ai_usage` 최근 24시간 건수를 세서 계산한다(RLS로 본인 것만). `/api/analyze`는 인증 → 업로드(메모리) → 장 수 · 매직 바이트 검사 → `consume_analysis_quota` → AI → zod 검사 순서.
 
 **저장 방식 메모:** 분석 단계에서는 사진을 서버에 남기지 않는다. 사용자가 [저장]을 누를 때 프론트가 사진과 결과를 다시 보내 저장한다.
 (결과 JSON은 백엔드에서 형식·범위를 다시 검사한다. 조작해도 본인 데이터에만 영향.)
@@ -310,3 +313,5 @@ AI는 **① 사진 검사 → ② 조합 평가** 순서로 한 번의 호출에
 | 9 | Google 전송 안내 | 업로드 화면에 한 줄 표시 |
 | 10 | Supabase 공개 키 (2026-12-19) | 변수 이름은 `*_ANON_KEY` 그대로, 값은 publishable 키(`sb_publishable_...`) |
 | 11 | 유출 비밀번호 차단 경고 (2026-12-19) | 범위 밖 · 무료 플랜 불가 → advisors 경고 1건은 허용된 예외 |
+| 12 | 분석 응답 형식 (2026-12-19) | `{ result, remainingAnalyses }` — WU-03 저장 때 `result`를 그대로 다시 보냄 |
+| 13 | 백엔드 의존성 주입 (2026-12-19) | Supabase 접근은 `UserData` 인터페이스(`back/src/lib/userData.ts`)로 감싸 테스트에서 가짜로 교체 |
